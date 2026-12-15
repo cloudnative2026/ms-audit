@@ -1,9 +1,12 @@
 package com.cloudnative.ms_audit;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import com.cloudnative.ms_audit.dto.AuditEntryMessage;
+import com.cloudnative.ms_audit.dto.OrderEventMessage;
 import com.cloudnative.ms_audit.repository.AuditEventRepository;
+import com.cloudnative.ms_audit.repository.OrderHistoryRepository;
 import com.cloudnative.ms_audit.service.AuditService;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,7 +29,9 @@ class AuditApiTests {
     @Autowired MockMvc mvc;
     @Autowired AuditService service;
     @Autowired AuditEventRepository events;
+    @Autowired OrderHistoryRepository history;
     static final String URL = "/api/v1/audit/events";
+    static final String HISTORY_URL = "/api/v1/audit/orders/{orderId}/history";
 
     static RequestPostProcessor role(String role) {
         return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + role));
@@ -37,11 +42,22 @@ class AuditApiTests {
             Instant.parse(at), "203.0.113.7", "JUnit", "ms-orders", "detalle");
     }
 
+    static OrderEventMessage orderEvent(String id, String type, Long orderId, String status, String total, String at) {
+        return new OrderEventMessage(id, type, Instant.parse(at), orderId, status,
+            total == null ? null : new BigDecimal(total));
+    }
+
     @BeforeEach void setup() {
         events.deleteAll();
+        history.deleteAll();
         service.record(entry("e1", "OrderCreated", "1", "Ana Admin", "2026-11-01T10:00:00Z"));
         service.record(entry("e2", "OrderAccepted", "1", "Oscar Operador", "2026-11-02T10:00:00Z"));
         service.record(entry("e3", "OrderCreated", "2", "Ana Admin", "2026-11-03T10:00:00Z"));
+        // Recorded out of order on purpose: the history is sorted by occurredAt.
+        service.recordOrderEvent(orderEvent("h2", "OrderAccepted", 1L, "ACEPTADO", "1500.00", "2026-11-02T10:00:00Z"));
+        service.recordOrderEvent(orderEvent("h1", "OrderCreated", 1L, "CREADO", "1500.00", "2026-11-01T10:00:00Z"));
+        service.recordOrderEvent(orderEvent("h3", "OrderDeleted", 1L, null, null, "2026-11-03T10:00:00Z"));
+        service.recordOrderEvent(orderEvent("h4", "OrderCreated", 2L, "CREADO", "990.00", "2026-11-03T10:00:00Z"));
     }
 
     @Test void redeliveredEventsAreStoredOnce() {
@@ -87,5 +103,37 @@ class AuditApiTests {
         mvc.perform(get(URL)).andExpect(status().isUnauthorized());
         mvc.perform(get(URL).with(role("Operador"))).andExpect(status().isForbidden());
         mvc.perform(get(URL).with(role("Cliente"))).andExpect(status().isForbidden());
+        mvc.perform(get(HISTORY_URL, 1)).andExpect(status().isUnauthorized());
+        mvc.perform(get(HISTORY_URL, 1).with(role("Operador"))).andExpect(status().isForbidden());
+        mvc.perform(get(HISTORY_URL, 1).with(role("Cliente"))).andExpect(status().isForbidden());
+    }
+
+    @Test void redeliveredOrderEventsAreStoredOnce() {
+        service.recordOrderEvent(orderEvent("h1", "OrderCreated", 1L, "CREADO", "1500.00", "2026-11-01T10:00:00Z"));
+        assertThat(history.count()).isEqualTo(4);
+    }
+
+    @Test void incompleteOrderEventsAreRejected() {
+        assertThatThrownBy(() -> service.recordOrderEvent(orderEvent(null, "OrderCreated", 1L, "CREADO", "1", "2026-11-01T10:00:00Z")))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.recordOrderEvent(orderEvent("x", null, 1L, "CREADO", "1", "2026-11-01T10:00:00Z")))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.recordOrderEvent(orderEvent("x", "OrderCreated", null, "CREADO", "1", "2026-11-01T10:00:00Z")))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.recordOrderEvent(new OrderEventMessage("x", "OrderCreated", null, 1L, "CREADO", null)))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(history.existsById("x")).isFalse();
+    }
+
+    @Test void orderHistoryIsOldestFirst() throws Exception {
+        mvc.perform(get(HISTORY_URL, 1).with(role("Admin"))).andExpect(status().isOk())
+            .andExpect(jsonPath("$[*].eventId", contains("h1", "h2", "h3")))
+            .andExpect(jsonPath("$[*].type", contains("OrderCreated", "OrderAccepted", "OrderDeleted")))
+            .andExpect(jsonPath("$[0].status").value("CREADO"))
+            .andExpect(jsonPath("$[1].totalAmount").value(1500.00))
+            .andExpect(jsonPath("$[1].occurredAt").value("2026-11-02T10:00:00Z"))
+            .andExpect(jsonPath("$[2].status").doesNotExist());
+        mvc.perform(get(HISTORY_URL, 99).with(role("Admin"))).andExpect(status().isOk())
+            .andExpect(jsonPath("$").isEmpty());
     }
 }

@@ -3,6 +3,7 @@ package com.cloudnative.ms_audit.controller;
 import java.time.Instant;
 import java.util.List;
 import com.cloudnative.ms_audit.dto.AuditPageDTO;
+import com.cloudnative.ms_audit.dto.OrderHistoryDTO;
 import com.cloudnative.ms_audit.service.AuditService;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -41,5 +42,11 @@ public class AuditController {
     @GetMapping("/event-types")
     public List<String> eventTypes() {
         return service.eventTypes();
+    }
+
+    // State history built from orders.events, oldest first.
+    @GetMapping("/orders/{orderId}/history")
+    public List<OrderHistoryDTO> orderHistory(@PathVariable Long orderId) {
+        return service.orderHistory(orderId);
     }
 }

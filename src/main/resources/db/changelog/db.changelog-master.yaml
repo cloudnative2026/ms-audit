@@ -6,3 +6,6 @@ databaseChangeLog:
       file: db/changelog/changes/002-demo-audit-events.yaml
       relativeToChangelogFile: false
       contextFilter: "@demo"
+  - include:
+      file: db/changelog/changes/003-create-order-history.yaml
+      relativeToChangelogFile: false

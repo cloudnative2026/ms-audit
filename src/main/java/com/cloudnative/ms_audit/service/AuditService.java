@@ -6,7 +6,9 @@ import java.util.Arrays;
 import java.util.List;
 import com.cloudnative.ms_audit.dto.*;
 import com.cloudnative.ms_audit.model.AuditEvent;
+import com.cloudnative.ms_audit.model.OrderHistory;
 import com.cloudnative.ms_audit.repository.AuditEventRepository;
+import com.cloudnative.ms_audit.repository.OrderHistoryRepository;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -17,9 +19,11 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AuditService {
     private final AuditEventRepository events;
+    private final OrderHistoryRepository history;
 
-    public AuditService(AuditEventRepository events) {
+    public AuditService(AuditEventRepository events, OrderHistoryRepository history) {
         this.events = events;
+        this.history = history;
     }
 
     @Transactional
@@ -44,6 +48,31 @@ public class AuditService {
         event.setDetail(cut(message.detail(), 512));
         event.setReceivedAt(Instant.now());
         events.save(event);
+    }
+
+    @Transactional
+    public void recordOrderEvent(OrderEventMessage message) {
+        if (message.eventId() == null || message.type() == null || message.orderId() == null
+                || message.occurredAt() == null) {
+            throw new IllegalArgumentException("Evento de pedido incompleto: " + message);
+        }
+        if (history.existsById(message.eventId())) return;
+        var entry = new OrderHistory();
+        entry.setEventId(message.eventId());
+        entry.setOrderId(message.orderId());
+        entry.setEventType(message.type());
+        entry.setStatus(message.status());
+        entry.setTotalAmount(message.totalAmount());
+        entry.setOccurredAt(message.occurredAt());
+        history.save(entry);
+    }
+
+    @Transactional(readOnly = true)
+    public List<OrderHistoryDTO> orderHistory(Long orderId) {
+        return history.findByOrderIdOrderByOccurredAtAsc(orderId).stream()
+                .map(h -> new OrderHistoryDTO(h.getEventId(), h.getEventType(), h.getStatus(), h.getTotalAmount(),
+                        h.getOccurredAt()))
+                .toList();
     }
 
     @Transactional(readOnly = true)
